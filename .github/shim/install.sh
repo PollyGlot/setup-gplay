@@ -8,4 +8,7 @@ mkdir -p "$dir"
 cp "$(dirname "$0")/curl.sh" "$dir/curl.sh"
 
 printf 'curl() { REAL_CURL=%q bash %q "$@"; }\n' "$(command -v curl)" "$dir/curl.sh" >"$dir/env.sh"
-echo "BASH_ENV=$dir/env.sh" >>"$GITHUB_ENV"
+{
+  echo "BASH_ENV=$dir/env.sh"
+  echo "SHIM_MODE=${1:-}"
+} >>"$GITHUB_ENV"
