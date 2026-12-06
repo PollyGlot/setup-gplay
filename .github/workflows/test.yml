@@ -15,7 +15,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - run: shellcheck setup-gplay.sh .github/shim/curl .github/shim/install.sh
+      - run: shellcheck setup-gplay.sh .github/shim/curl.sh .github/shim/install.sh
 
   install:
     strategy:
@@ -88,7 +88,7 @@ jobs:
       SHIM_MODE: refuse-archive
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Put a curl shim that refuses archive downloads on PATH
+      - name: Shadow curl with a shim that refuses archive downloads
         shell: bash
         run: bash .github/shim/install.sh
       - id: setup
@@ -101,6 +101,11 @@ jobs:
         run: |
           set -euo pipefail
           [ "$OUT_CACHE_HIT" = "true" ] || { echo "::error::cache-hit is '$OUT_CACHE_HIT', want true"; exit 1; }
+          temp="$RUNNER_TEMP"
+          [ "$RUNNER_OS" = "Windows" ] && temp="$(cygpath -m "$temp")"
+          cat "$temp/curl-shim/calls.log"
+          grep -q '/checksums.txt$' "$temp/curl-shim/calls.log" || { echo "::error::the curl shim saw no checksums.txt request"; exit 1; }
+          if grep -E '/gplay_[^/]+\.(tar\.gz|zip)$' "$temp/curl-shim/calls.log"; then echo "::error::the archive was requested despite the cache hit"; exit 1; fi
           [[ "$(gplay version)" == "gplay $PINNED "* ]]
 
   tampered-checksum:
@@ -115,7 +120,7 @@ jobs:
       SHIM_MODE: tamper-checksums
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Put a curl shim that tampers checksums.txt on PATH
+      - name: Shadow curl with a shim that tampers checksums.txt
         shell: bash
         run: bash .github/shim/install.sh
       - id: setup

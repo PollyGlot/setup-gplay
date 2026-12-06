@@ -9,6 +9,7 @@ for ((i = 0; i < ${#args[@]} - 1; i++)); do
     out="${args[i + 1]}"
   fi
 done
+echo "$url" >>"$(dirname "$0")/calls.log"
 
 case "${SHIM_MODE:-}:$url" in
   refuse-archive:*/gplay_*.tar.gz | refuse-archive:*/gplay_*.zip)
