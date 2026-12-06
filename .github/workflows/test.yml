@@ -1,0 +1,140 @@
+name: test
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  PINNED: 2.8.0
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: shellcheck setup-gplay.sh .github/shim/curl .github/shim/install.sh
+
+  install:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, macos-15-intel, windows-latest, windows-11-arm]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: setup
+        uses: ./
+        with:
+          version: ${{ env.PINNED }}
+      - shell: bash
+        env:
+          OUT_VERSION: ${{ steps.setup.outputs.version }}
+          OUT_PATH: ${{ steps.setup.outputs.path }}
+        run: |
+          set -euo pipefail
+          [ "$OUT_VERSION" = "$PINNED" ] || { echo "::error::version output is '$OUT_VERSION', want $PINNED"; exit 1; }
+          [ -f "$OUT_PATH" ] || { echo "::error::path output '$OUT_PATH' is not a file"; exit 1; }
+          got="$(gplay version)"
+          echo "$got"
+          [[ "$got" == "gplay $PINNED "* ]] || { echo "::error::gplay version printed '$got', want gplay $PINNED"; exit 1; }
+
+  v-prefix:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: setup
+        uses: ./
+        with:
+          version: v${{ env.PINNED }}
+          cache: "false"
+      - shell: bash
+        env:
+          OUT_VERSION: ${{ steps.setup.outputs.version }}
+          OUT_CACHE_HIT: ${{ steps.setup.outputs.cache-hit }}
+        run: |
+          set -euo pipefail
+          [ "$OUT_VERSION" = "$PINNED" ] || { echo "::error::version output is '$OUT_VERSION', want $PINNED"; exit 1; }
+          [ "$OUT_CACHE_HIT" = "false" ] || { echo "::error::cache-hit is '$OUT_CACHE_HIT' with cache disabled"; exit 1; }
+          [[ "$(gplay version)" == "gplay $PINNED "* ]]
+
+  latest:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: setup
+        uses: ./
+      - shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OUT_VERSION: ${{ steps.setup.outputs.version }}
+        run: |
+          set -euo pipefail
+          want="$(gh api repos/PollyGlot/google-play-cli/releases/latest --jq .tag_name)"
+          want="${want#v}"
+          [ "$OUT_VERSION" = "$want" ] || { echo "::error::latest resolved to '$OUT_VERSION', the API says $want"; exit 1; }
+          [[ "$(gplay version)" == "gplay $want "* ]]
+
+  cache-hit:
+    needs: install
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    env:
+      SHIM_MODE: refuse-archive
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Put a curl shim that refuses archive downloads on PATH
+        shell: bash
+        run: bash .github/shim/install.sh
+      - id: setup
+        uses: ./
+        with:
+          version: ${{ env.PINNED }}
+      - shell: bash
+        env:
+          OUT_CACHE_HIT: ${{ steps.setup.outputs.cache-hit }}
+        run: |
+          set -euo pipefail
+          [ "$OUT_CACHE_HIT" = "true" ] || { echo "::error::cache-hit is '$OUT_CACHE_HIT', want true"; exit 1; }
+          [[ "$(gplay version)" == "gplay $PINNED "* ]]
+
+  tampered-checksum:
+    needs: install
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        cache: ["true", "false"]
+    runs-on: ${{ matrix.os }}
+    env:
+      SHIM_MODE: tamper-checksums
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Put a curl shim that tampers checksums.txt on PATH
+        shell: bash
+        run: bash .github/shim/install.sh
+      - id: setup
+        continue-on-error: true
+        uses: ./
+        with:
+          version: ${{ env.PINNED }}
+          cache: ${{ matrix.cache }}
+      - name: The step failed and left no gplay behind
+        shell: bash
+        env:
+          OUTCOME: ${{ steps.setup.outcome }}
+          OUT_PATH: ${{ steps.setup.outputs.path }}
+        run: |
+          set -euo pipefail
+          [ "$OUTCOME" = "failure" ] || { echo "::error::setup-gplay outcome is '$OUTCOME', want failure"; exit 1; }
+          [ -z "$OUT_PATH" ] || { echo "::error::path output is set to '$OUT_PATH'"; exit 1; }
+          if command -v gplay; then echo "::error::gplay is on PATH"; exit 1; fi
+          temp="$RUNNER_TEMP"
+          [ "$RUNNER_OS" = "Windows" ] && temp="$(cygpath -u "$temp")"
+          found="$(find "$temp" -type f \( -name gplay -o -name gplay.exe \))"
+          [ -z "$found" ] || { echo "::error::a gplay binary was left behind: $found"; exit 1; }

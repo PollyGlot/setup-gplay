@@ -1,2 +1,68 @@
 # setup-gplay
-GitHub Action to install a pinned, checksum-verified gplay (Google Play Developer API CLI)
+
+GitHub Action that installs [gplay](https://github.com/PollyGlot/google-play-cli), the Google Play Developer API CLI, at a pinned version. The release archive is checked against the release's `checksums.txt` before anything lands on `PATH`, and the verified archive is cached between runs.
+
+Runs on Linux, macOS and Windows runners, x64 and arm64.
+
+## Usage
+
+```yaml
+steps:
+  - uses: PollyGlot/setup-gplay@v1
+    with:
+      version: 2.8.0
+  - run: gplay version
+```
+
+Pin `version` in CI so a new gplay release never changes a build on its own. `latest` is the default and resolves the newest release through the GitHub API on every run.
+
+For a supply-chain-hardened workflow, pin the Action itself to a full commit SHA instead of `@v1`:
+
+```yaml
+  - uses: PollyGlot/setup-gplay@<commit-sha> # v1
+```
+
+## Inputs
+
+| Input | Default | Description |
+| --- | --- | --- |
+| `version` | `latest` | gplay version to install: `latest`, `2.8.0` or `v2.8.0`. |
+| `cache` | `true` | Cache the verified release archive across runs. |
+| `token` | `github.token` on github.com, empty elsewhere | Token for the GitHub API call that resolves `latest`, to avoid the anonymous rate limit. Only used when `version` is `latest`. |
+
+## Outputs
+
+| Output | Description |
+| --- | --- |
+| `version` | Installed version, without the leading `v` (for example `2.8.0`). |
+| `path` | Absolute path to the installed `gplay` binary (`gplay.exe` on Windows). |
+| `cache-hit` | `true` when the archive came from the cache instead of a download. |
+
+```yaml
+  - id: gplay
+    uses: PollyGlot/setup-gplay@v1
+    with:
+      version: 2.8.0
+  - run: echo "gplay ${{ steps.gplay.outputs.version }} at ${{ steps.gplay.outputs.path }}"
+```
+
+## How it works
+
+1. Resolves the version (`latest` through `GET /repos/PollyGlot/google-play-cli/releases/latest`) and maps the runner to the release asset: `gplay_<version>_<linux|darwin|windows>_<amd64|arm64>`, `.tar.gz` on Linux and macOS, `.zip` on Windows.
+2. Restores the archive from the Actions cache, keyed by version, OS and architecture.
+3. Downloads `checksums.txt` from the release on every run, downloads the archive on a cache miss, and compares its SHA-256 with the single matching entry. Any mismatch, missing entry or download error fails the step.
+4. Extracts only the `gplay` binary into `$RUNNER_TEMP/setup-gplay/<tag>/bin` and adds that directory to `PATH`.
+5. On a cache miss, saves the verified archive to the cache.
+
+## Security notes
+
+- Nothing is extracted or added to `PATH` until the checksum matches. A failed verification leaves no binary behind.
+- Only verified archives are written to the cache, and a cached archive is verified again against a freshly downloaded `checksums.txt` on every run, so a tampered cache entry fails the step instead of installing.
+- The checksum proves the archive matches what the release published. It does not prove who published the release: `checksums.txt` and the archive come from the same GitHub release. Verifying the release's Sigstore bundle (`checksums.txt.sigstore.json`) is planned as a follow-up.
+- All downloads use HTTPS only, redirects included.
+- The `token` input is sent only to `api.github.com`, and only to resolve `latest`. On GitHub Enterprise Server the default is empty, so the instance token never leaves the instance.
+- Third-party actions used inside this Action are pinned by full commit SHA.
+
+## License
+
+MIT

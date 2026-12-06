@@ -1,0 +1,69 @@
+name: Setup gplay
+description: Install gplay, the Google Play Developer API CLI, at a pinned version verified against the release checksums.
+author: PollyGlot
+
+inputs:
+  version:
+    description: "gplay version to install: latest, 2.8.0 or v2.8.0. Pin a version for reproducible builds."
+    required: false
+    default: latest
+  cache:
+    description: "Cache the verified release archive across runs (true/false)."
+    required: false
+    default: "true"
+  token:
+    description: "GitHub token used to resolve `latest` through the GitHub API without hitting the anonymous rate limit."
+    required: false
+    default: ${{ github.server_url == 'https://github.com' && github.token || '' }}
+
+outputs:
+  version:
+    description: "Installed gplay version, without the leading v (for example 2.8.0)."
+    value: ${{ steps.resolve.outputs.version }}
+  path:
+    description: "Absolute path to the installed gplay binary."
+    value: ${{ steps.install.outputs.path }}
+  cache-hit:
+    description: "true when the release archive was restored from the cache instead of downloaded."
+    value: ${{ steps.restore.outputs.cache-hit == 'true' }}
+
+runs:
+  using: composite
+  steps:
+    - name: Resolve gplay version
+      id: resolve
+      shell: bash
+      env:
+        INPUT_VERSION: ${{ inputs.version }}
+        INPUT_TOKEN: ${{ inputs.token }}
+      run: bash "$GITHUB_ACTION_PATH/setup-gplay.sh" resolve
+
+    - name: Restore cached gplay archive
+      id: restore
+      if: inputs.cache == 'true'
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/setup-gplay/cache/${{ steps.resolve.outputs.key }}
+        key: ${{ steps.resolve.outputs.key }}
+
+    - name: Verify and install gplay
+      id: install
+      shell: bash
+      env:
+        TAG: ${{ steps.resolve.outputs.tag }}
+        ARCHIVE: ${{ steps.resolve.outputs.archive }}
+        CACHE_PATH: ${{ runner.temp }}/setup-gplay/cache/${{ steps.resolve.outputs.key }}
+        CACHE_ENABLED: ${{ inputs.cache }}
+        CACHE_HIT: ${{ steps.restore.outputs.cache-hit == 'true' }}
+      run: bash "$GITHUB_ACTION_PATH/setup-gplay.sh" install
+
+    - name: Save gplay archive to the cache
+      if: inputs.cache == 'true' && steps.restore.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/setup-gplay/cache/${{ steps.resolve.outputs.key }}
+        key: ${{ steps.resolve.outputs.key }}
+
+branding:
+  icon: download
+  color: green
