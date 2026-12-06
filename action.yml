@@ -1,5 +1,5 @@
 name: Setup gplay
-description: Install gplay, the Google Play Developer API CLI, at a pinned version verified against the release checksums.
+description: Install gplay, the Google Play Developer API CLI, at the version you choose (latest by default), verified against the release checksums.
 author: PollyGlot
 
 inputs:
@@ -8,7 +8,7 @@ inputs:
     required: false
     default: latest
   cache:
-    description: "Cache the verified release archive across runs (true/false)."
+    description: "Cache the verified release archive across runs: true or false (any case)."
     required: false
     default: "true"
   token:
@@ -35,12 +35,13 @@ runs:
       shell: bash
       env:
         INPUT_VERSION: ${{ inputs.version }}
+        INPUT_CACHE: ${{ inputs.cache }}
         INPUT_TOKEN: ${{ inputs.token }}
       run: bash "$GITHUB_ACTION_PATH/setup-gplay.sh" resolve
 
     - name: Restore cached gplay archive
       id: restore
-      if: inputs.cache == 'true'
+      if: steps.resolve.outputs.cache == 'true'
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ runner.temp }}/setup-gplay/cache/${{ steps.resolve.outputs.key }}
@@ -54,12 +55,12 @@ runs:
         ARCHIVE: ${{ steps.resolve.outputs.archive }}
         CACHE_PATH: ${{ runner.temp }}/setup-gplay/cache/${{ steps.resolve.outputs.key }}
         CACHE_KEY: ${{ steps.resolve.outputs.key }}
-        CACHE_ENABLED: ${{ inputs.cache }}
+        CACHE_ENABLED: ${{ steps.resolve.outputs.cache }}
         CACHE_HIT: ${{ steps.restore.outputs.cache-hit == 'true' }}
       run: bash "$GITHUB_ACTION_PATH/setup-gplay.sh" install
 
     - name: Save gplay archive to the cache
-      if: inputs.cache == 'true' && steps.restore.outputs.cache-hit != 'true'
+      if: steps.resolve.outputs.cache == 'true' && steps.restore.outputs.cache-hit != 'true'
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ runner.temp }}/setup-gplay/cache/${{ steps.resolve.outputs.key }}

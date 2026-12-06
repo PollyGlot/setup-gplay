@@ -3,6 +3,7 @@ set -euo pipefail
 
 readonly REPO="PollyGlot/google-play-cli"
 readonly VERSION_RE='^v?([0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?)$'
+readonly SALT_RE='^[0-9A-Za-z._-]*$'
 
 escape_data() {
   local msg=$* pct='%' cr=$'\r' lf=$'\n'
@@ -26,7 +27,7 @@ fetch() {
   shift 2
   curl -q --fail --silent --show-error --location \
     --proto '=https' --proto-redir '=https' --tlsv1.2 \
-    --retry 3 --connect-timeout 20 --max-time 300 \
+    --retry 3 --retry-max-time 300 --connect-timeout 20 --max-time 300 \
     "$@" -o "$out" "$url"
 }
 
@@ -54,9 +55,9 @@ unix_path() {
 
 sha256() {
   if command -v sha256sum >/dev/null 2>&1; then
-    sha256sum "$1" | awk '{print tolower($1)}'
+    sha256sum <"$1" | awk '{print tolower($1)}'
   elif command -v shasum >/dev/null 2>&1; then
-    shasum -a 256 "$1" | awk '{print tolower($1)}'
+    shasum -a 256 <"$1" | awk '{print tolower($1)}'
   else
     die "no SHA-256 tool on this runner (need sha256sum or shasum); refusing to install unverified"
   fi
@@ -87,7 +88,7 @@ resolve_latest() {
 }
 
 cmd_resolve() {
-  local os arch requested ext
+  local os arch requested ext cache salt
   case "$RUNNER_OS" in
     Linux) os=linux ;;
     macOS) os=darwin ;;
@@ -99,6 +100,15 @@ cmd_resolve() {
     ARM64) arch=arm64 ;;
     *) die "unsupported runner architecture: $RUNNER_ARCH (gplay ships amd64 and arm64)" ;;
   esac
+
+  cache="$(printf '%s' "${INPUT_CACHE-true}" | tr '[:upper:]' '[:lower:]')"
+  case "$cache" in
+    true | false) ;;
+    *) die "invalid cache '${INPUT_CACHE:-}': expected true or false" ;;
+  esac
+
+  salt="${SETUP_GPLAY_TEST_CACHE_SALT:-}"
+  [[ "$salt" =~ $SALT_RE ]] || die "invalid SETUP_GPLAY_TEST_CACHE_SALT '$salt': expected letters, digits, '.', '_' or '-'"
 
   requested="${INPUT_VERSION:-latest}"
   if [ "$requested" = "latest" ]; then
@@ -114,7 +124,8 @@ cmd_resolve() {
     echo "version=$version"
     echo "tag=v$version"
     echo "archive=gplay_${version}_${os}_${arch}.${ext}"
-    echo "key=setup-gplay-v${version}-${os}-${arch}"
+    echo "key=setup-gplay-v${version}-${os}-${arch}${salt:+-$salt}"
+    echo "cache=$cache"
   } >>"$GITHUB_OUTPUT"
   echo "Resolved gplay $version for $os/$arch"
 }
@@ -172,6 +183,9 @@ cmd_install() {
     unzip -q -o "$WORK/$ARCHIVE" "$bin" -d "$WORK/x"
   else
     tar -xzf "$WORK/$ARCHIVE" -C "$WORK/x" "$bin"
+  fi
+  if [ ! -f "$WORK/x/$bin" ] || [ -L "$WORK/x/$bin" ]; then
+    die "$bin in $ARCHIVE is not a regular file; refusing to install"
   fi
 
   install_dir="$(unix_path "$RUNNER_TEMP")/setup-gplay/$TAG/bin"
