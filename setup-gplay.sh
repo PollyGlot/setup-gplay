@@ -4,18 +4,36 @@ set -euo pipefail
 readonly REPO="PollyGlot/google-play-cli"
 readonly VERSION_RE='^v?([0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?)$'
 
+escape_data() {
+  local msg=$* pct='%' cr=$'\r' lf=$'\n'
+  msg=${msg//$pct/%25}
+  msg=${msg//$cr/%0D}
+  msg=${msg//$lf/%0A}
+  printf '%s\n' "$msg"
+}
+
 die() {
-  echo "::error title=setup-gplay::$*" >&2
+  echo "::error title=setup-gplay::$(escape_data "$*")" >&2
   exit 1
+}
+
+warn() {
+  echo "::warning title=setup-gplay::$(escape_data "$*")" >&2
 }
 
 fetch() {
   local out="$1" url="$2"
   shift 2
-  curl --fail --silent --show-error --location \
+  curl -q --fail --silent --show-error --location \
     --proto '=https' --proto-redir '=https' --tlsv1.2 \
-    --retry 3 --connect-timeout 20 \
+    --retry 3 --connect-timeout 20 --max-time 300 \
     "$@" -o "$out" "$url"
+}
+
+auth_config() {
+  local token=${INPUT_TOKEN//\\/\\\\}
+  token=${token//\"/\\\"}
+  printf 'header = "Authorization: Bearer %s"\n' "$token"
 }
 
 native_path() {
@@ -46,13 +64,19 @@ sha256() {
 
 resolve_latest() {
   local json tag_re='"tag_name"[[:space:]]*:[[:space:]]*"([^"]+)"'
+  local url="https://api.github.com/repos/${REPO}/releases/latest"
   local headers=(-H "Accept: application/vnd.github+json" -H "X-GitHub-Api-Version: 2022-11-28")
-  if [ -n "${INPUT_TOKEN:-}" ]; then
-    headers+=(-H "Authorization: Bearer ${INPUT_TOKEN}")
-  fi
   json="$(mktemp)"
-  fetch "$json" "https://api.github.com/repos/${REPO}/releases/latest" "${headers[@]}" \
-    || die "could not resolve the latest gplay release from the GitHub API; pass a version such as 2.8.0"
+  if [ -n "${INPUT_TOKEN:-}" ]; then
+    case "$INPUT_TOKEN" in
+      *$'\n'* | *$'\r'*) die "the token input contains a line break" ;;
+    esac
+    auth_config | fetch "$json" "$url" "${headers[@]}" --config - \
+      || die "could not resolve the latest gplay release from the GitHub API; pass a version such as 2.8.0"
+  else
+    fetch "$json" "$url" "${headers[@]}" \
+      || die "could not resolve the latest gplay release from the GitHub API; pass a version such as 2.8.0"
+  fi
   if [[ "$(tr -d '\n' <"$json")" =~ $tag_re ]]; then
     rm -f "$json"
     printf '%s\n' "${BASH_REMATCH[1]}"
@@ -95,9 +119,15 @@ cmd_resolve() {
   echo "Resolved gplay $version for $os/$arch"
 }
 
+download_archive() {
+  echo "Downloading $1/$ARCHIVE"
+  fetch "$WORK/$ARCHIVE" "$1/$ARCHIVE" \
+    || die "could not download $ARCHIVE; is gplay $TAG published for this platform?"
+}
+
 cmd_install() {
   local base="https://github.com/${REPO}/releases/download/${TAG}"
-  local cache_dir install_dir expected entries actual bin
+  local cache_dir install_dir expected entries actual bin from_cache=false
 
   cache_dir="$(unix_path "$CACHE_PATH")"
   WORK="$(mktemp -d)"
@@ -109,10 +139,9 @@ cmd_install() {
   if [ "$CACHE_HIT" = "true" ] && [ -f "$cache_dir/$ARCHIVE" ]; then
     echo "Using $ARCHIVE restored from the cache"
     cp "$cache_dir/$ARCHIVE" "$WORK/$ARCHIVE"
+    from_cache=true
   else
-    echo "Downloading $base/$ARCHIVE"
-    fetch "$WORK/$ARCHIVE" "$base/$ARCHIVE" \
-      || die "could not download $ARCHIVE; is gplay $TAG published for this platform?"
+    download_archive "$base"
   fi
 
   expected="$(tr -d '\r' <"$WORK/checksums.txt" \
@@ -120,6 +149,13 @@ cmd_install() {
   entries="$(printf '%s' "$expected" | grep -c . || true)"
   [ "$entries" = "1" ] || die "expected one checksum for $ARCHIVE in checksums.txt, found $entries; refusing to install"
   actual="$(sha256 "$WORK/$ARCHIVE")"
+  if [ "$expected" != "$actual" ] && [ "$from_cache" = "true" ]; then
+    warn "the $ARCHIVE restored from cache key $CACHE_KEY does not match checksums.txt (expected $expected, got $actual); discarding it and downloading a fresh copy. Delete that cache key to stop re-downloading on every run."
+    rm -f "$cache_dir/$ARCHIVE" "$WORK/$ARCHIVE"
+    from_cache=false
+    download_archive "$base"
+    actual="$(sha256 "$WORK/$ARCHIVE")"
+  fi
   [ "$expected" = "$actual" ] || die "checksum mismatch for $ARCHIVE: expected $expected, got $actual"
   echo "Checksum verified: $actual"
 
@@ -144,7 +180,10 @@ cmd_install() {
   chmod 0755 "$install_dir/$bin"
 
   native_path "$install_dir" >>"$GITHUB_PATH"
-  echo "path=$(native_path "$install_dir/$bin")" >>"$GITHUB_OUTPUT"
+  {
+    echo "path=$(native_path "$install_dir/$bin")"
+    echo "cache-hit=$from_cache"
+  } >>"$GITHUB_OUTPUT"
   echo "Installed gplay $TAG at $install_dir/$bin"
 }
 

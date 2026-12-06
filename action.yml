@@ -24,8 +24,8 @@ outputs:
     description: "Absolute path to the installed gplay binary."
     value: ${{ steps.install.outputs.path }}
   cache-hit:
-    description: "true when the release archive was restored from the cache instead of downloaded."
-    value: ${{ steps.restore.outputs.cache-hit == 'true' }}
+    description: "true when the installed archive came from the cache; false when it was downloaded, including when a restored archive failed verification and was replaced by a fresh download."
+    value: ${{ steps.install.outputs.cache-hit == 'true' }}
 
 runs:
   using: composite
@@ -53,6 +53,7 @@ runs:
         TAG: ${{ steps.resolve.outputs.tag }}
         ARCHIVE: ${{ steps.resolve.outputs.archive }}
         CACHE_PATH: ${{ runner.temp }}/setup-gplay/cache/${{ steps.resolve.outputs.key }}
+        CACHE_KEY: ${{ steps.resolve.outputs.key }}
         CACHE_ENABLED: ${{ inputs.cache }}
         CACHE_HIT: ${{ steps.restore.outputs.cache-hit == 'true' }}
       run: bash "$GITHUB_ACTION_PATH/setup-gplay.sh" install
