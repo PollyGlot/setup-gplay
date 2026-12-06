@@ -63,15 +63,18 @@ jobs:
         shell: bash
         run: bash .github/shim/install.sh refuse-archive
       - id: again
+        continue-on-error: true
         uses: ./
         with:
           version: ${{ env.PINNED }}
       - name: Second install came from the archive the first one saved
         shell: bash
         env:
+          OUTCOME: ${{ steps.again.outcome }}
           OUT_CACHE_HIT: ${{ steps.again.outputs.cache-hit }}
         run: |
           set -euo pipefail
+          [ "$OUTCOME" = "success" ] || echo "::error::the second install failed: with the archive download refused, it needs the archive the first install saved"
           [ "$OUT_CACHE_HIT" = "true" ] || { echo "::error::cache-hit is '$OUT_CACHE_HIT', want true: the first install (cache: TRUE) did not save its archive"; exit 1; }
           temp="$RUNNER_TEMP"
           [ "$RUNNER_OS" = "Windows" ] && temp="$(cygpath -m "$temp")"
@@ -311,6 +314,7 @@ jobs:
           [ "$OUT_CACHE_HIT" = "false" ] || { echo "::error::cache-hit is '$OUT_CACHE_HIT' although the restored archive was discarded"; exit 1; }
           [[ "$(gplay version)" == "gplay $PINNED "* ]]
       - name: A restored archive that fails the checksum is warned about and discarded
+        if: ${{ !cancelled() }}
         shell: bash
         run: |
           set -euo pipefail
