@@ -136,12 +136,12 @@ jobs:
       - name: The error line escapes %, CR and LF
         shell: bash
         run: |
-          set -uo pipefail
+          set -euo pipefail
           tmp="$(mktemp -d)"
           inj="::set""-output name=version::injected"
+          rc=0
           INPUT_VERSION=$'50%\r\n'"$inj" GITHUB_OUTPUT="$tmp/out" \
-            bash setup-gplay.sh resolve 2>"$tmp/err"
-          rc=$?
+            bash setup-gplay.sh resolve 2>"$tmp/err" || rc=$?
           [ "$rc" = "1" ] || { echo "::error::resolve exited $rc, want 1"; exit 1; }
           want="::error title=setup-gplay::invalid version '50%25%0D%0A$inj': expected latest, 2.8.0 or v2.8.0"
           [ "$(cat "$tmp/err")" = "$want" ] || { echo "::error::stderr is not the single escaped error line:"; od -c "$tmp/err"; exit 1; }
