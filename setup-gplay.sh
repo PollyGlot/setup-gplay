@@ -3,7 +3,7 @@ set -euo pipefail
 
 readonly REPO="PollyGlot/google-play-cli"
 readonly VERSION_RE='^v?([0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?)$'
-readonly SALT_RE='^[0-9A-Za-z._-]*$'
+readonly SALT_RE='^[0-9A-Za-z._-]{0,64}$'
 
 escape_data() {
   local msg=$* pct='%' cr=$'\r' lf=$'\n'
@@ -101,10 +101,10 @@ cmd_resolve() {
     *) die "unsupported runner architecture: $RUNNER_ARCH (gplay ships amd64 and arm64)" ;;
   esac
 
-  cache="$(printf '%s' "${INPUT_CACHE-true}" | tr '[:upper:]' '[:lower:]')"
-  case "$cache" in
-    true | false) ;;
-    *) die "invalid cache '${INPUT_CACHE:-}': expected true or false" ;;
+  case "${INPUT_CACHE:-true}" in
+    [Tt][Rr][Uu][Ee]) cache=true ;;
+    [Ff][Aa][Ll][Ss][Ee]) cache=false ;;
+    *) die "invalid cache '${INPUT_CACHE}': expected true or false" ;;
   esac
 
   salt="${SETUP_GPLAY_TEST_CACHE_SALT:-}"

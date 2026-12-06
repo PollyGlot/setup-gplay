@@ -27,7 +27,7 @@ For a supply-chain-hardened workflow, pin the Action itself to a full commit SHA
 | Input | Default | Description |
 | --- | --- | --- |
 | `version` | `latest` | gplay version to install: `latest`, `2.8.0` or `v2.8.0`. |
-| `cache` | `true` | Cache the verified release archive across runs: `true` or `false`, in any case. Any other value fails the step. |
+| `cache` | `true` | Cache the verified release archive across runs: `true` or `false`, in any case; empty means `true`. Any other value fails the step. |
 | `token` | `github.token` on github.com, empty elsewhere | Token for the GitHub API call that resolves `latest`, to avoid the anonymous rate limit. Only used when `version` is `latest`. |
 
 ## Outputs

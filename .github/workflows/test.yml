@@ -100,6 +100,7 @@ jobs:
           set -euo pipefail
           [ "$OUT_VERSION" = "$PINNED" ] || { echo "::error::version output is '$OUT_VERSION', want $PINNED"; exit 1; }
           [ "$OUT_CACHE_HIT" = "false" ] || { echo "::error::cache-hit is '$OUT_CACHE_HIT' with cache disabled"; exit 1; }
+          [ ! -e "$RUNNER_TEMP/setup-gplay/cache" ] || { echo "::error::cache: False still staged an archive for the cache"; exit 1; }
           [[ "$(gplay version)" == "gplay $PINNED "* ]]
       - name: The cache input refuses anything but true or false
         shell: bash
@@ -113,6 +114,16 @@ jobs:
           want="::error title=setup-gplay::invalid cache 'yes%0A::x': expected true or false"
           [ "$(cat "$tmp/err")" = "$want" ] || { echo "::error::stderr is not the single escaped error line:"; od -c "$tmp/err"; exit 1; }
           [ ! -s "$tmp/out" ] || { echo "::error::resolve wrote outputs"; exit 1; }
+          for bad in $'true\n' $'FALSE\n\n' ' true'; do
+            rc=0
+            INPUT_CACHE="$bad" INPUT_VERSION="$PINNED" GITHUB_OUTPUT="$tmp/out2" bash setup-gplay.sh resolve 2>/dev/null || rc=$?
+            [ "$rc" = "1" ] || { echo "::error::cache $(printf '%q' "$bad") was accepted"; exit 1; }
+          done
+          for salt in "$(printf '9%.0s' $(seq 65))" 'a b'; do
+            rc=0
+            SETUP_GPLAY_TEST_CACHE_SALT="$salt" INPUT_VERSION="$PINNED" GITHUB_OUTPUT="$tmp/out3" bash setup-gplay.sh resolve 2>/dev/null || rc=$?
+            [ "$rc" = "1" ] || { echo "::error::salt $(printf '%q' "$salt") was accepted"; exit 1; }
+          done
       - id: bad-cache
         continue-on-error: true
         uses: ./
