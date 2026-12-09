@@ -1,0 +1,403 @@
+name: test
+
+on:
+  push:
+    branches: [main, "tmp/**"]
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: test-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PINNED: 2.8.0
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: shellcheck setup-gplay.sh .github/shim/curl.sh .github/shim/install.sh
+
+  install:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, macos-15-intel, windows-latest, windows-11-arm]
+    runs-on: ${{ matrix.os }}
+    env:
+      # Test-only: salts the cache key per run, attempt and job so no entry from another run or ref (main included) can be restored.
+      SETUP_GPLAY_TEST_CACHE_SALT: ${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}-${{ strategy.job-index }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: setup
+        uses: ./
+        with:
+          version: ${{ env.PINNED }}
+          cache: "TRUE"
+      - name: First install downloaded and verified gplay
+        shell: bash
+        env:
+          OUT_VERSION: ${{ steps.setup.outputs.version }}
+          OUT_PATH: ${{ steps.setup.outputs.path }}
+          OUT_CACHE_HIT: ${{ steps.setup.outputs.cache-hit }}
+        run: |
+          set -euo pipefail
+          [ "$OUT_VERSION" = "$PINNED" ] || { echo "::error::version output is '$OUT_VERSION', want $PINNED"; exit 1; }
+          [ -f "$OUT_PATH" ] || { echo "::error::path output '$OUT_PATH' is not a file"; exit 1; }
+          [ "$OUT_CACHE_HIT" = "false" ] || { echo "::error::cache-hit is '$OUT_CACHE_HIT' on a key salted for this run"; exit 1; }
+          got="$(gplay version)"
+          echo "$got"
+          [[ "$got" == "gplay $PINNED "* ]] || { echo "::error::gplay version printed '$got', want gplay $PINNED"; exit 1; }
+      - name: Forget the local copy so the next install must restore from the cache service
+        shell: bash
+        run: |
+          temp="$RUNNER_TEMP"
+          [ "$RUNNER_OS" = "Windows" ] && temp="$(cygpath -u "$temp")"
+          rm -rf "$temp/setup-gplay"
+      - name: Shadow curl with a shim that refuses archive downloads
+        shell: bash
+        run: bash .github/shim/install.sh refuse-archive
+      - id: again
+        continue-on-error: true
+        uses: ./
+        with:
+          version: ${{ env.PINNED }}
+      - name: Second install came from the archive the first one saved
+        shell: bash
+        env:
+          OUTCOME: ${{ steps.again.outcome }}
+          OUT_CACHE_HIT: ${{ steps.again.outputs.cache-hit }}
+        run: |
+          set -euo pipefail
+          [ "$OUTCOME" = "success" ] || echo "::error::the second install failed: with the archive download refused, it needs the archive the first install saved"
+          [ "$OUT_CACHE_HIT" = "true" ] || { echo "::error::cache-hit is '$OUT_CACHE_HIT', want true: the first install (cache: TRUE) did not save its archive"; exit 1; }
+          temp="$RUNNER_TEMP"
+          [ "$RUNNER_OS" = "Windows" ] && temp="$(cygpath -m "$temp")"
+          cat "$temp/curl-shim/calls.log"
+          grep -q '^ok .*/checksums.txt$' "$temp/curl-shim/calls.log" || { echo "::error::the curl shim served no checksums.txt"; exit 1; }
+          if grep -E '/gplay_[^/]+\.(tar\.gz|zip)$' "$temp/curl-shim/calls.log"; then echo "::error::the archive was requested despite the cache hit"; exit 1; fi
+          [[ "$(gplay version)" == "gplay $PINNED "* ]]
+
+  v-prefix:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: setup
+        uses: ./
+        with:
+          version: v${{ env.PINNED }}
+          cache: "False"
+      - shell: bash
+        env:
+          OUT_VERSION: ${{ steps.setup.outputs.version }}
+          OUT_CACHE_HIT: ${{ steps.setup.outputs.cache-hit }}
+        run: |
+          set -euo pipefail
+          [ "$OUT_VERSION" = "$PINNED" ] || { echo "::error::version output is '$OUT_VERSION', want $PINNED"; exit 1; }
+          [ "$OUT_CACHE_HIT" = "false" ] || { echo "::error::cache-hit is '$OUT_CACHE_HIT' with cache disabled"; exit 1; }
+          [ ! -e "$RUNNER_TEMP/setup-gplay/cache" ] || { echo "::error::cache: False still staged an archive for the cache"; exit 1; }
+          [[ "$(gplay version)" == "gplay $PINNED "* ]]
+      - name: The cache input refuses anything but true or false
+        shell: bash
+        run: |
+          set -euo pipefail
+          tmp="$(mktemp -d)"
+          rc=0
+          INPUT_CACHE=$'yes\n::x' INPUT_VERSION="$PINNED" GITHUB_OUTPUT="$tmp/out" \
+            bash setup-gplay.sh resolve 2>"$tmp/err" || rc=$?
+          [ "$rc" = "1" ] || { echo "::error::resolve exited $rc, want 1"; exit 1; }
+          want="::error title=setup-gplay::invalid cache 'yes%0A::x': expected true or false"
+          [ "$(cat "$tmp/err")" = "$want" ] || { echo "::error::stderr is not the single escaped error line:"; od -c "$tmp/err"; exit 1; }
+          [ ! -s "$tmp/out" ] || { echo "::error::resolve wrote outputs"; exit 1; }
+          for bad in $'true\n' $'FALSE\n\n' ' true'; do
+            rc=0
+            INPUT_CACHE="$bad" INPUT_VERSION="$PINNED" GITHUB_OUTPUT="$tmp/out2" bash setup-gplay.sh resolve 2>/dev/null || rc=$?
+            [ "$rc" = "1" ] || { echo "::error::cache $(printf '%q' "$bad") was accepted"; exit 1; }
+          done
+          for salt in "$(printf '9%.0s' $(seq 65))" 'a b'; do
+            rc=0
+            SETUP_GPLAY_TEST_CACHE_SALT="$salt" INPUT_VERSION="$PINNED" GITHUB_OUTPUT="$tmp/out3" bash setup-gplay.sh resolve 2>/dev/null || rc=$?
+            [ "$rc" = "1" ] || { echo "::error::salt $(printf '%q' "$salt") was accepted"; exit 1; }
+          done
+      - id: bad-cache
+        continue-on-error: true
+        uses: ./
+        with:
+          version: ${{ env.PINNED }}
+          cache: "yes"
+      - shell: bash
+        env:
+          OUTCOME: ${{ steps.bad-cache.outcome }}
+          OUT_VERSION: ${{ steps.bad-cache.outputs.version }}
+        run: |
+          set -euo pipefail
+          [ "$OUTCOME" = "failure" ] || { echo "::error::cache: yes gave outcome '$OUTCOME', want failure"; exit 1; }
+          [ -z "$OUT_VERSION" ] || { echo "::error::cache: yes still resolved version '$OUT_VERSION'"; exit 1; }
+
+  latest:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Plant a hostile ~/.curlrc and check it breaks a plain curl
+        shell: bash
+        run: |
+          set -euo pipefail
+          printf 'proxy = "http://127.0.0.1:9"\n' >"$HOME/.curlrc"
+          if curl --silent --max-time 20 -o /dev/null https://api.github.com/; then
+            echo "::error::curl ignored the planted ~/.curlrc, so this job proves nothing"; exit 1
+          fi
+      - name: Shadow curl with a shim that records its arguments
+        shell: bash
+        run: bash .github/shim/install.sh
+      - id: setup
+        uses: ./
+        with:
+          cache: "false"
+      - shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OUT_VERSION: ${{ steps.setup.outputs.version }}
+        run: |
+          set -euo pipefail
+          want="$(gh api repos/PollyGlot/google-play-cli/releases/latest --jq .tag_name)"
+          want="${want#v}"
+          [ "$OUT_VERSION" = "$want" ] || { echo "::error::latest resolved to '$OUT_VERSION', the API says $want"; exit 1; }
+          [[ "$(gplay version)" == "gplay $want "* ]]
+      - name: curl got no token in argv and ignored .curlrc
+        shell: bash
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/curl-shim/argv.log"
+          [ "$(grep -c . "$log")" -ge 3 ] || { echo "::error::expected the API, checksums and archive calls in $log"; exit 1; }
+          grep -qE -- '--config - .*https://api\.github\.com/' "$log" \
+            || { echo "::error::the API call did not read its auth header from --config -"; exit 1; }
+          if grep -qF "$TOKEN" "$log" || grep -qi 'bearer' "$log"; then echo "::error::the token reached curl's argv"; exit 1; fi
+          if grep -v '^-q ' "$log"; then echo "::error::a curl call does not start with -q"; exit 1; fi
+
+  injection:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: The error line escapes %, CR and LF
+        shell: bash
+        run: |
+          set -euo pipefail
+          tmp="$(mktemp -d)"
+          inj="::set""-output name=version::injected"
+          rc=0
+          INPUT_VERSION=$'50%\r\n'"$inj" GITHUB_OUTPUT="$tmp/out" \
+            bash setup-gplay.sh resolve 2>"$tmp/err" || rc=$?
+          [ "$rc" = "1" ] || { echo "::error::resolve exited $rc, want 1"; exit 1; }
+          want="::error title=setup-gplay::invalid version '50%25%0D%0A$inj': expected latest, 2.8.0 or v2.8.0"
+          [ "$(cat "$tmp/err")" = "$want" ] || { echo "::error::stderr is not the single escaped error line:"; od -c "$tmp/err"; exit 1; }
+          [ ! -s "$tmp/out" ] || { echo "::error::resolve wrote outputs"; exit 1; }
+      - id: setup
+        continue-on-error: true
+        uses: ./
+        with:
+          version: "x\n::set-output name=version::injected"
+          cache: "false"
+      - shell: bash
+        env:
+          OUTCOME: ${{ steps.setup.outcome }}
+          OUT_VERSION: ${{ steps.setup.outputs.version }}
+        run: |
+          set -euo pipefail
+          [ "$OUTCOME" = "failure" ] || { echo "::error::setup-gplay outcome is '$OUTCOME', want failure"; exit 1; }
+          [ -z "$OUT_VERSION" ] || { echo "::error::the version input injected a workflow command: version output is '$OUT_VERSION'"; exit 1; }
+
+  archive-member:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Only a regular gplay file is installed
+        shell: bash
+        run: |
+          set -euo pipefail
+          tmp="$(mktemp -d)"
+          srv="$tmp/srv"
+          mkdir -p "$srv"
+          cat >"$tmp/env.sh" <<'EOF'
+          curl() {
+            local url="${!#}" out=""
+            while [ $# -gt 1 ]; do
+              [ "$1" = -o ] && out=$2
+              shift
+            done
+            cp "$SHIM_SRV/${url##*/}" "$out"
+          }
+          EOF
+          export SHIM_SRV="$srv"
+          printf 'payload' >"$tmp/payload"
+          sum() { if command -v sha256sum >/dev/null; then sha256sum <"$1"; else shasum -a 256 <"$1"; fi | awk '{print $1}'; }
+          build() {
+            local kind=$1 dir="$tmp/build-$1"
+            mkdir -p "$dir"
+            case "$kind" in
+              file) printf '#!/bin/sh\necho stub\n' >"$dir/gplay" ;;
+              dir) mkdir "$dir/gplay" && touch "$dir/gplay/inner" ;;
+              symlink) ln -s "$tmp/payload" "$dir/gplay" ;;
+            esac
+            tar -czf "$srv/gplay_9.9.9_${kind}.tar.gz" -C "$dir" gplay
+          }
+          : >"$srv/checksums.txt"
+          for kind in file dir symlink; do
+            build "$kind"
+            echo "$(sum "$srv/gplay_9.9.9_${kind}.tar.gz")  gplay_9.9.9_${kind}.tar.gz" >>"$srv/checksums.txt"
+          done
+          for kind in file dir symlink; do
+            run="$tmp/run-$kind"
+            mkdir -p "$run"
+            rc=0
+            BASH_ENV="$tmp/env.sh" TAG=v9.9.9 ARCHIVE="gplay_9.9.9_${kind}.tar.gz" CACHE_PATH="$run/cache" CACHE_KEY=k \
+              CACHE_ENABLED=false CACHE_HIT=false RUNNER_TEMP="$run" GITHUB_OUTPUT="$run/out" GITHUB_PATH="$run/path" \
+              bash setup-gplay.sh install >"$run/stdout" 2>"$run/err" || rc=$?
+            cat "$run/err"
+            bin="$run/setup-gplay/v9.9.9/bin/gplay"
+            if [ "$kind" = file ]; then
+              [ "$rc" = "0" ] || { echo "::error::the regular-file archive exited $rc, want 0"; exit 1; }
+              [ -f "$bin" ] && [ ! -L "$bin" ] || { echo "::error::the regular-file archive installed no gplay file"; exit 1; }
+            else
+              [ "$rc" = "1" ] || { echo "::error::the $kind archive exited $rc, want 1"; exit 1; }
+              grep -qxF "::error title=setup-gplay::gplay in gplay_9.9.9_${kind}.tar.gz is not a regular file; refusing to install" "$run/err" \
+                || { echo "::error::the $kind archive did not fail on the regular-file check"; exit 1; }
+              [ ! -e "$bin" ] && [ ! -L "$bin" ] || { echo "::error::the $kind archive left $bin behind"; exit 1; }
+              [ ! -s "$run/path" ] || { echo "::error::the $kind archive added a PATH entry"; exit 1; }
+            fi
+          done
+
+  poisoned-cache:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    env:
+      SETUP_GPLAY_TEST_CACHE_SALT: ${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}-${{ strategy.job-index }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Save a verified archive to the cache
+        uses: ./
+        with:
+          version: ${{ env.PINNED }}
+      - name: Forget the local copy so the next install must restore from the cache service
+        shell: bash
+        run: |
+          temp="$RUNNER_TEMP"
+          [ "$RUNNER_OS" = "Windows" ] && temp="$(cygpath -u "$temp")"
+          rm -rf "$temp/setup-gplay"
+      - name: Shadow curl with a shim that corrupts the restored archive
+        shell: bash
+        run: bash .github/shim/install.sh poison-cache
+      - id: setup
+        uses: ./
+        with:
+          version: ${{ env.PINNED }}
+      - name: The poisoned archive was discarded and replaced by a download
+        shell: bash
+        env:
+          OUT_CACHE_HIT: ${{ steps.setup.outputs.cache-hit }}
+        run: |
+          set -euo pipefail
+          temp="$RUNNER_TEMP"
+          [ "$RUNNER_OS" = "Windows" ] && temp="$(cygpath -m "$temp")"
+          cat "$temp/curl-shim/calls.log"
+          [ -s "$temp/curl-shim/poisoned.log" ] || { echo "::error::no restored archive was there to poison"; exit 1; }
+          while IFS= read -r f; do
+            [ ! -e "$f" ] || { echo "::error::the poisoned $f is still in the cache directory: the installer never read it"; exit 1; }
+          done <"$temp/curl-shim/poisoned.log"
+          grep -qE '^ok .*/gplay_[^/]+\.(tar\.gz|zip)$' "$temp/curl-shim/calls.log" || { echo "::error::the poisoned archive was not replaced by a download"; exit 1; }
+          [ "$OUT_CACHE_HIT" = "false" ] || { echo "::error::cache-hit is '$OUT_CACHE_HIT' although the restored archive was discarded"; exit 1; }
+          [[ "$(gplay version)" == "gplay $PINNED "* ]]
+      - name: A restored archive that fails the checksum is warned about and discarded
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          tmp="$(mktemp -d)"
+          INPUT_VERSION="$PINNED" GITHUB_OUTPUT="$tmp/resolved" bash setup-gplay.sh resolve
+          archive="$(sed -n 's/^archive=//p' "$tmp/resolved")"
+          key="$(sed -n 's/^key=//p' "$tmp/resolved")"
+          mkdir -p "$tmp/cache"
+          printf 'poisoned' >"$tmp/cache/$archive"
+          rc=0
+          TAG="v$PINNED" ARCHIVE="$archive" CACHE_PATH="$tmp/cache" CACHE_KEY="$key" CACHE_ENABLED=true CACHE_HIT=true \
+            RUNNER_TEMP="$tmp/runner" GITHUB_OUTPUT="$tmp/out" GITHUB_PATH="$tmp/path" \
+            bash setup-gplay.sh install 2>"$tmp/err" || rc=$?
+          cat "$tmp/err"
+          [ "$rc" = "0" ] || { echo "::error::install exited $rc, want 0"; exit 1; }
+          grep -qF "::warning title=setup-gplay::the $archive restored from cache key $key does not match checksums.txt" "$tmp/err" \
+            || { echo "::error::no checksum warning naming the archive and the cache key"; exit 1; }
+          [ ! -e "$tmp/cache/$archive" ] || { echo "::error::the poisoned archive was not discarded"; exit 1; }
+          grep -qx 'cache-hit=false' "$tmp/out" || { echo "::error::cache-hit output is not false"; exit 1; }
+
+  tampered-checksum:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        cache: ["true", "false"]
+    runs-on: ${{ matrix.os }}
+    env:
+      SETUP_GPLAY_TEST_CACHE_SALT: ${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}-${{ strategy.job-index }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Save a verified archive to the cache
+        if: matrix.cache == 'true'
+        uses: ./
+        with:
+          version: ${{ env.PINNED }}
+      - name: Forget the local copy so the next install must restore from the cache service
+        shell: bash
+        run: |
+          temp="$RUNNER_TEMP"
+          [ "$RUNNER_OS" = "Windows" ] && temp="$(cygpath -u "$temp")"
+          rm -rf "$temp/setup-gplay"
+      - name: Shadow curl with a shim that tampers checksums.txt
+        shell: bash
+        run: bash .github/shim/install.sh tamper-checksums
+      - id: setup
+        continue-on-error: true
+        uses: ./
+        with:
+          version: ${{ env.PINNED }}
+          cache: ${{ matrix.cache }}
+      - name: The step failed on the checksum and left no gplay behind
+        shell: bash
+        env:
+          OUTCOME: ${{ steps.setup.outcome }}
+          OUT_PATH: ${{ steps.setup.outputs.path }}
+          CACHE: ${{ matrix.cache }}
+        run: |
+          set -euo pipefail
+          [ "$OUTCOME" = "failure" ] || { echo "::error::setup-gplay outcome is '$OUTCOME', want failure"; exit 1; }
+          [ -z "$OUT_PATH" ] || { echo "::error::path output is set to '$OUT_PATH'"; exit 1; }
+          if command -v gplay; then echo "::error::gplay is on PATH"; exit 1; fi
+          temp="$RUNNER_TEMP"
+          [ "$RUNNER_OS" = "Windows" ] && temp="$(cygpath -u "$temp")"
+          shim="$temp/curl-shim"
+          cat "$shim/calls.log"
+          [ -s "$shim/tampered.log" ] || { echo "::error::the shim never served tampered checksums"; exit 1; }
+          grep -qE '^ok .*/gplay_[^/]+\.(tar\.gz|zip)$' "$shim/calls.log" || { echo "::error::the archive was never obtained, so the checksum was never compared"; exit 1; }
+          if [ "$CACHE" = "true" ]; then
+            [ -s "$shim/restored.log" ] || { echo "::error::no archive was restored from the cache"; exit 1; }
+          else
+            [ ! -s "$shim/restored.log" ] || { echo "::error::an archive was restored with cache disabled"; exit 1; }
+          fi
+          found="$(find "$temp" -type f \( -name gplay -o -name gplay.exe \))"
+          [ -z "$found" ] || { echo "::error::a gplay binary was left behind: $found"; exit 1; }
