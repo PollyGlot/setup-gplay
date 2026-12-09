@@ -16,6 +16,8 @@ steps:
 
 Pin `version` in CI so a new gplay release never changes a build on its own. `latest` is the default and resolves the newest release through the GitHub API on every run.
 
+`@v1` follows every compatible `v1.x` release of the Action; `@v1.0.0` pins one exact release. Releases are listed on the [releases page](https://github.com/PollyGlot/setup-gplay/releases).
+
 For a supply-chain-hardened workflow, pin the Action itself to a full commit SHA instead of `@v1`:
 
 ```yaml
