@@ -1,5 +1,5 @@
 name: Setup gplay
-description: Install gplay, the Google Play Developer API CLI, at the version you choose (latest by default), verified against the release checksums.
+description: Install gplay, the Google Play Developer API CLI, checked against the release checksums and cached between runs.
 author: PollyGlot
 
 inputs:
